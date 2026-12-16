@@ -176,6 +176,9 @@ nav button:hover:not(.on) {filter:brightness(1.1)}
 .c2 {background:var(--ye);border-color:var(--yeb);color:var(--ink)}
 .c3 {background:var(--bl);border-color:var(--blb);color:var(--ink)}
 .c4 {background:var(--gr);border-color:var(--grb);color:var(--ink)}
+.c5 {background:var(--or);border-color:var(--orb);color:var(--ink)}
+.c6 {background:var(--cy);border-color:var(--cyb);color:var(--ink)}
+.c7 {background:var(--rd);border-color:var(--rdb);color:var(--ink)}
 
 /* ====================== RAINBOW STRIP ====================== */
 .rainbow {height:6px;display:flex;margin-bottom:20px;position:relative;z-index:5}
@@ -659,7 +662,9 @@ const TABS=[
   ["net","Jaringan MITM"],
   ["papan","Papan Bid"],
   ["buka","Buka Segel"],
-  ["lab","Lab RSA"]
+  ["lab","Lab ECC"],
+  ["bench","Benchmark"],
+  ["nonce","Nonce Reuse"]
 ];
 
 function pickAuction(){
@@ -956,70 +961,272 @@ async function closeA(){const a=cur(),dA=dOf(a.k),rows=[];
   a.result={rows,win:win&&{who:win.who,amount:win.amount}};a.status="closed";save();
   flash="Lelang ditutup! "+a.bids.length+" bid didekripsi.";render()}
 
-/* ===== LAB RSA ===== */
-function vLab(){return `
+/* ===== LAB ECC ===== */
+const C11=ECC.CURVES.TOY11;
+const PTS11=ECC.listPoints(C11);
+let E_LAB={pi:0,k:5,trace:null,res:null};
+function fmtPt(P){return P?`(${P.x}, ${P.y})`:"O (infinity)"}
+function runLabECC(){
+  const pi=parseInt(v("el_p")),k=BigInt(parseInt(v("el_k"))||0);
+  const P=PTS11[pi]||C11.G;
+  const trace=[];
+  const res=ECC.scalarMult(C11,k,P,trace);
+  E_LAB={pi,k:Number(k),P,trace,res};
+  render();
+}
+function vLab(){
+  if(!E_LAB.trace){
+    const P=PTS11[E_LAB.pi]||C11.G;
+    const trace=[];
+    const res=ECC.scalarMult(C11,BigInt(E_LAB.k),P,trace);
+    E_LAB={pi:E_LAB.pi,k:E_LAB.k,P,trace,res};
+  }
+  const kBig=BigInt(E_LAB.k);
+  const kMod=ECC.mod(kBig,C11.n);
+  return `
 <div class="card">${cc()}
-  <span class="bdg lv">SANDBOX</span>
-  <h2>${pxI.flask} Lab RSA Playground</h2>
-  <p class="mut" style="font-size:9px">Disimpan sebagai pembanding dengan ECC (versi MeowBid sebelumnya).</p>
-  <p class="mut">Uji RSA step-by-step dengan teks apa saja.</p>
-  <div class="row"><div>
-    <label for="l0">Panjang prima</label>
-    <select id="l0"><option value="32">32 bit</option><option value="64" selected>64 bit</option><option value="128">128 bit</option><option value="256">256 bit</option></select>
-  </div></div>
-  <button class="b lv" onclick="labKeys()">${pxI.num1} Bangkitkan Kunci</button>
-  ${L&&L.lab?`<h3>Parameter Kunci Lab</h3>
-  
-  <div class="param-box">
-    <div class="param-header"><div class="param-title"><span class="klbl pub">p</span> Bilangan Prima 1</div></div>
-    <div class="hex-val">${esc(L.lab.p)}</div>
+  <span class="bdg lv">LAB ECC</span>
+  <h2>${pxI.flask} Kurva Eliptik Kecil: y&sup2; = x&sup3; + x + 6 (mod 11)</h2>
+  <p class="mut" style="font-size:9px">Contoh slide kuliah (TOY11): p = ${C11.p}, a = ${C11.a}, b = ${C11.b}, titik basis G = (${C11.G.x}, ${C11.G.y}), orde grup n = ${C11.n} (12 titik affine + O).</p>
+  <h3>${pxI.list} Tabel Semua Titik Kurva (${PTS11.length} titik + O)</h3>
+  <table>
+    <tr><th>#</th><th>Titik (x, y)</th><th>y&sup2; mod 11</th><th>x&sup3; + x + 6 mod 11</th><th>Status</th></tr>
+    ${PTS11.map((p,i)=>{
+      const lhs=ECC.mod(p.y*p.y,C11.p),rhs=ECC.mod(p.x**3n+C11.a*p.x+C11.b,C11.p);
+      const isG=ECC.eq(p,C11.G);
+      return `<tr${isG?' class="win"':""}><td>${i+1}</td><td><b>(${p.x}, ${p.y})</b>${isG?" (G)":""}</td><td>${lhs}</td><td>${rhs}</td><td class="ok">Valid</td></tr>`;
+    }).join("")}
+    <tr><td>13</td><td><b>O (infinity)</b></td><td>-</td><td>-</td><td class="mut">Identitas</td></tr>
+  </table>
+</div>
+<div class="card">${cc()}
+  <span class="bdg pk">DOUBLE-AND-ADD</span>
+  <h2>${pxI.gear} Perkalian Skalar kP Langkah demi Langkah</h2>
+  <div class="row">
+    <div>
+      <label for="el_p">Titik P pada kurva mod 11</label>
+      <select id="el_p">${PTS11.map((p,i)=>`<option value="${i}" ${i===E_LAB.pi?"selected":""}>(${p.x}, ${p.y})${ECC.eq(p,C11.G)?" [Titik Basis G]":""}</option>`).join("")}</select>
+    </div>
+    <div>
+      <label for="el_k">Skalar k (bilangan bulat &ge; 0)</label>
+      <input id="el_k" type="number" min="0" max="999" value="${E_LAB.k}">
+    </div>
   </div>
-
-  <div class="param-box">
-    <div class="param-header"><div class="param-title"><span class="klbl pub">q</span> Bilangan Prima 2</div></div>
-    <div class="hex-val">${esc(L.lab.q)}</div>
+  <button class="b lv" onclick="runLabECC()">${pxI.num1} Hitung kP (Double-and-Add)</button>
+  ${E_LAB.trace?`
+  <div class="param-box" style="margin-top:14px">
+    <div class="param-header"><div class="param-title"><span class="klbl pub">BINER</span> k = ${E_LAB.k} (mod 13 = ${kMod}) = ${kMod.toString(2)}<sub>2</sub></div><span class="param-sub">scan bit kiri ke kanan</span></div>
+    <div class="hex-val">${E_LAB.k} &middot; ${fmtPt(E_LAB.P)} = ${fmtPt(E_LAB.res)}</div>
   </div>
-
-  <div class="param-box">
-    <div class="param-header"><div class="param-title"><span class="klbl pub">n</span> Modulus Publik</div></div>
-    <div class="hex-val">${esc(L.lab.n)}</div>
-  </div>
-
-  <div class="param-box">
-    <div class="param-header"><div class="param-title"><span class="klbl pub">&phi;</span> Euler Totient &phi;(n)</div></div>
-    <div class="hex-val">${esc(L.lab["phi(n)"])}</div>
-  </div>
-
-  <div class="param-box">
-    <div class="param-header"><div class="param-title"><span class="klbl pub">e</span> Eksponen Publik</div></div>
-    <div class="hex-val">${esc(L.lab.e)}</div>
-  </div>
-
-  <div class="param-box">
-    <div class="param-header"><div class="param-title"><span class="klbl prv">d</span> Eksponen Privat</div></div>
-    <div class="hex-val">${esc(L.lab.d)}</div>
-  </div>
-
-  <label for="l1">Plainteks</label>
-  <textarea id="l1">${esc(L.pt2||"Halo MeowBid! Ini teks uji RSA.")}</textarea>
-  <button class="b" onclick="labEnc()">${pxI.num2} Enkripsi Plainteks</button>`:""}
-  ${L&&L.ct2?`<h3>Ciphertext Hasil Enkripsi</h3>
-  ${L.ct2.map((x,i)=>`
-  <div class="param-box">
-    <div class="param-header"><div class="param-title"><span class="klbl pub">Blok ${i+1}</span> Plain m${i+1} -&gt; Cipher c${i+1}</div></div>
-    <div style="font-size:8px;color:var(--mut);margin:4px 0 2px">Plain m${i+1} (hex):</div>
-    <div class="hex-val">${esc(x.m)}</div>
-    <div style="font-size:8px;color:var(--mut);margin:6px 0 2px">Cipher c${i+1} (hex):</div>
-    <div class="hex-val">${esc(x.c)}</div>
-  </div>`).join("")}
-  <button class="b g" onclick="labDec()">${pxI.num3} Dekripsi Ciphertext</button>`:""}
-  ${L&&L.dt?`<h3>Hasil Dekripsi</h3>
-  <div class="msg">${esc(L.dt)}</div>
-  <p class="mut" style="display:flex;align-items:center;gap:8px">${L.dt===L.pt2?pxI.check+" Sama dengan plainteks awal!":pxI.cross+" Tidak sama."}</p>`:""}
+  <table>
+    <tr><th>Langkah</th><th>Bit</th><th>Operasi</th><th>Hasil R</th></tr>
+    ${E_LAB.trace.length?E_LAB.trace.map((st,i)=>`
+    <tr>
+      <td>${i+1}</td>
+      <td><b>${st.bit}</b></td>
+      <td>${st.op==="double"?"Double: R &larr; 2R":"Add: R &larr; R + P"}</td>
+      <td><b>${fmtPt(st.R)}</b></td>
+    </tr>`).join(""):`<tr><td colspan="4" class="mut">k mod 13 = 0 &rarr; langsung O (infinity)</td></tr>`}
+  </table>
+  <p class="mut" style="margin-top:10px;font-size:9px">${pxI.check} Titik hasil ${fmtPt(E_LAB.res)} ${ECC.isOnCurve(C11,E_LAB.res)?"valid di kurva":"tidak di kurva"}.</p>`:""}
 </div>`}
-function labKeys(){setTimeout(()=>{const k=genKeys(parseInt(v("l0")));L={lab:{p:k.p,q:k.q,n:k.n,"phi(n)":k.phi,e:k.e,d:k.d},k};render()},20)}
-function labEnc(){L.pt2=v("l1");L.ct2=encrypt(L.pt2,L.k.n,L.k.e);L.dt=null;render()}
-function labDec(){L.dt=decrypt(L.ct2.map(x=>x.c),L.k.n,L.k.d);render()}
+
+/* ===== BENCHMARK RSA-3072 vs ECC-256 ===== */
+let BM={running:false,status:"",n:5,res:null};
+const avg=arr=>arr.reduce((a,b)=>a+b,0)/arr.length;
+const tick=()=>new Promise(r=>setTimeout(r,15));
+async function runBench(){
+  if(BM.running)return;
+  const N=parseInt(v("bm_n"))||5;
+  BM={running:true,status:"Menyiapkan benchmark...",n:N,res:null};render();
+  await tick();
+
+  const msg="L123|Budi|850000|MeowBid benchmark";
+  const hBig=H(ECC.sha256Hex(msg));
+
+  const rsaKeyT=[],rsaSignT=[],rsaVerT=[];
+  let rsaLast=null,rsaSigLast=null;
+  for(let i=0;i<N;i++){
+    BM.status=`RSA-3072 keygen (${i+1}/${N})...`;render();await tick();
+    const t0=performance.now();
+    rsaLast=genKeys(1536);
+    rsaKeyT.push(performance.now()-t0);
+  }
+  const rN=H(rsaLast.n),rD=H(rsaLast.d),rE=H(rsaLast.e);
+  for(let i=0;i<N;i++){
+    BM.status=`RSA-3072 sign & verify (${i+1}/${N})...`;render();await tick();
+    const t0=performance.now();
+    rsaSigLast=modPow(hBig,rD,rN);
+    rsaSignT.push(performance.now()-t0);
+    const t1=performance.now();
+    const ok=modPow(rsaSigLast,rE,rN)===hBig;
+    rsaVerT.push(performance.now()-t1);
+    if(!ok)throw new Error("RSA verify gagal");
+  }
+
+  const eccKeyT=[],eccSignT=[],eccVerT=[];
+  let eccLast=null,eccSigLast=null;
+  for(let i=0;i<N;i++){
+    BM.status=`ECC secp256k1 keygen/sign/verify (${i+1}/${N})...`;render();await tick();
+    const t0=performance.now();
+    eccLast=ECC.genKey(C);
+    eccKeyT.push(performance.now()-t0);
+    const t1=performance.now();
+    eccSigLast=ECC.sign(C,eccLast.d,msg);
+    eccSignT.push(performance.now()-t1);
+    const t2=performance.now();
+    const ok=ECC.verify(C,eccLast.Q,msg,eccSigLast);
+    eccVerT.push(performance.now()-t2);
+    if(!ok)throw new Error("ECC verify gagal");
+  }
+
+  const rsaPrivBytes=Math.ceil(bitlen(rD)/8),rsaPubBytes=Math.ceil(bitlen(rN)/8),rsaSigBytes=Math.ceil(bitlen(rsaSigLast)/8);
+  BM={
+    running:false,
+    status:"",
+    n:N,
+    res:{
+      N,
+      rsa:{key:avg(rsaKeyT),sign:avg(rsaSignT),ver:avg(rsaVerT),privBits:bitlen(rD),privBytes:rsaPrivBytes,pubBits:bitlen(rN),pubBytes:rsaPubBytes,sigBits:bitlen(rsaSigLast),sigBytes:rsaSigBytes},
+      ecc:{key:avg(eccKeyT),sign:avg(eccSignT),ver:avg(eccVerT),privBits:256,privBytes:32,pubBits:512,pubBytes:65,sigBits:512,sigBytes:64}
+    }
+  };
+  render();
+}
+function vBench(){
+  const r=BM.res;
+  const ratio=(a,b)=>b>0?(a/b).toFixed(1)+"x":"-";
+  return `
+<div class="card">${cc()}
+  <span class="bdg bl">PERBANDINGAN KINERJA</span>
+  <h2>${pxI.chart} Benchmark RSA-3072 vs ECC 256-bit (secp256k1)</h2>
+  <p class="mut" style="font-size:9px">Mengukur waktu rata-rata keygen, sign, dan verify serta ukuran kunci &amp; signature. Kedua algoritma dijalankan langsung di JavaScript (BigInt murni, tanpa library eksternal) pada tingkat keamanan setara (&plusmn;128-bit).</p>
+  <div class="row">
+    <div>
+      <label for="bm_n">Jumlah ulangan tiap operasi</label>
+      <select id="bm_n" ${BM.running?"disabled":""}>
+        <option value="3" ${BM.n===3?"selected":""}>3 kali</option>
+        <option value="5" ${BM.n===5?"selected":""}>5 kali</option>
+        <option value="10" ${BM.n===10?"selected":""}>10 kali</option>
+      </select>
+    </div>
+  </div>
+  <button class="b bl" onclick="runBench()" ${BM.running?"disabled":""}>${pxI.gear} ${BM.running?"Menjalankan...":"Jalankan Benchmark"}</button>
+  ${BM.status?`<div class="msg" style="margin-top:12px">${esc(BM.status)}</div>`:""}
+  ${r?`
+  <h3 style="margin-top:18px">${pxI.trophy} Tabel Hasil Benchmark (Rata-rata dari ${r.N} ulangan)</h3>
+  <table>
+    <tr>
+      <th>Metrik</th>
+      <th>RSA-3072</th>
+      <th>ECC secp256k1 (256-bit)</th>
+      <th>Rasio (RSA / ECC)</th>
+    </tr>
+    <tr>
+      <td><b>Keygen</b> (rata-rata, n=${r.N})</td>
+      <td>${r.rsa.key.toFixed(2)} ms</td>
+      <td class="ok"><b>${r.ecc.key.toFixed(2)} ms</b></td>
+      <td>${ratio(r.rsa.key,r.ecc.key)} (ECC lebih cepat)</td>
+    </tr>
+    <tr>
+      <td><b>Sign</b> (rata-rata, n=${r.N})</td>
+      <td>${r.rsa.sign.toFixed(2)} ms</td>
+      <td class="ok"><b>${r.ecc.sign.toFixed(2)} ms</b></td>
+      <td>${ratio(r.rsa.sign,r.ecc.sign)}</td>
+    </tr>
+    <tr>
+      <td><b>Verify</b> (rata-rata, n=${r.N})</td>
+      <td class="ok"><b>${r.rsa.ver.toFixed(2)} ms</b></td>
+      <td>${r.ecc.ver.toFixed(2)} ms</td>
+      <td>${ratio(r.rsa.ver,r.ecc.ver)} (e=65537 kecil)</td>
+    </tr>
+    <tr>
+      <td><b>Ukuran Kunci Privat</b></td>
+      <td>${r.rsa.privBits} bit (${r.rsa.privBytes} byte)</td>
+      <td class="ok"><b>${r.ecc.privBits} bit (${r.ecc.privBytes} byte)</b></td>
+      <td>${ratio(r.rsa.privBytes,r.ecc.privBytes)} lebih kecil</td>
+    </tr>
+    <tr>
+      <td><b>Ukuran Kunci Publik</b></td>
+      <td>${r.rsa.pubBits} bit (${r.rsa.pubBytes} byte)</td>
+      <td class="ok"><b>${r.ecc.pubBits} bit (${r.ecc.pubBytes} byte SEC1)</b></td>
+      <td>${ratio(r.rsa.pubBytes,r.ecc.pubBytes)} lebih kecil</td>
+    </tr>
+    <tr>
+      <td><b>Ukuran Signature</b></td>
+      <td>${r.rsa.sigBits} bit (${r.rsa.sigBytes} byte)</td>
+      <td class="ok"><b>${r.ecc.sigBits} bit (${r.ecc.sigBytes} byte)</b></td>
+      <td>${ratio(r.rsa.sigBytes,r.ecc.sigBytes)} lebih kecil</td>
+    </tr>
+  </table>
+  <p class="mut" style="margin-top:12px;font-size:8px">Catatan: RSA-3072 memakai genKeys(1536) (dua prima 1536-bit &rarr; n = 3072-bit, e = 65537) dan modPow(h, d/e, n). Kunci publik ECC format tak-terkompresi 04||x||y (65 byte; terkompresi 33 byte).</p>`:""}
+</div>`}
+
+/* ===== SERANGAN NONCE REUSE ===== */
+let NR=null;
+function runNonceReuse(m1,m2){
+  const msg1=m1!==undefined?m1:v("nr_m1");
+  const msg2=m2!==undefined?m2:v("nr_m2");
+  if(!msg1||!msg2||msg1===msg2){flash="Isi dua pesan yang berbeda untuk memicu serangan nonce reuse.";return render()}
+  const victim=ECC.genKey(C),k=ECC.randScalar(C);
+  const s1=ECC.sign(C,victim.d,msg1,k);
+  const s2=ECC.sign(C,victim.d,msg2,k);
+  const z1=ECC.hashToInt(C,msg1),z2=ECC.hashToInt(C,msg2);
+  const kRec=ECC.mod((z1-z2)*ECC.modInv(s1.s-s2.s,C.n),C.n);
+  const dRec=ECC.mod((s1.s*kRec-z1)*ECC.modInv(s1.r,C.n),C.n);
+  NR={msg1,msg2,victim,k,s1,s2,z1,z2,kRec,dRec};
+  render();
+}
+function vNonce(){
+  if(!NR)runNonceReuse("L1|Siti|1200000|","L1|Siti|1300000|");
+  const dMatch=NR.dRec===NR.victim.d,kMatch=NR.kRec===NR.k,rSame=NR.s1.r===NR.s2.r;
+  return `
+<div class="card">${cc()}
+  <span class="bdg rd">ANALISIS KEAMANAN ECDSA</span>
+  <h2>${pxI.mask} Serangan Nonce Reuse (Kasus PS3)</h2>
+  <p class="mut" style="font-size:9px">Jika penanda tangan memakai nonce <b>k</b> yang sama untuk dua pesan berbeda, nilai <b>r = x(k&middot;G) mod n</b> akan identik. Dari dua signature (r, s<sub>1</sub>) dan (r, s<sub>2</sub>), penyerang bisa menghitung ulang k lalu memulihkan kunci privat d.</p>
+  <div class="row">
+    <div><label for="nr_m1">Pesan 1 (m<sub>1</sub>)</label><input id="nr_m1" value="${esc(NR.msg1)}"></div>
+    <div><label for="nr_m2">Pesan 2 (m<sub>2</sub>)</label><input id="nr_m2" value="${esc(NR.msg2)}"></div>
+  </div>
+  <button class="b" onclick="runNonceReuse()">${pxI.pen} Tanda Tangani &amp; Pulihkan Private Key</button>
+</div>
+${notice()}
+<div class="card">${cc()}
+  <span class="bdg or">LANGKAH 1 &amp; 2</span>
+  <h2>${pxI.num1} Dua Signature dengan Nonce k Sama</h2>
+  <div class="param-box">
+    <div class="param-header"><div class="param-title"><span class="klbl pub">RUMUS</span> Pembentukan Signature ECDSA</div></div>
+    <div class="hex-val">z = SHA-256(m), &nbsp; R = k&middot;G, &nbsp; r = x(R) mod n, &nbsp; s = k<sup>&minus;1</sup>(z + r&middot;d) mod n</div>
+  </div>
+  <div class="msg" style="border-color:${rSame?"var(--rdb)":"var(--grb)"};background:${rSame?"var(--rd)":"var(--gr)"}">
+    ${rSame?pxI.check+" r<sub>1</sub> === r<sub>2</sub> IDENTIK! Tanda jelas nonce k dipakai ulang.":"r berbeda"}
+  </div>
+  ${hexBox("z1","Hash Pesan 1: z1 = SHA-256(m1)",bx(NR.z1))}
+  ${hexBox("r1","r1 = x(k·G) mod n (Pesan 1)",bx(NR.s1.r),"prv")}
+  ${hexBox("s1","s1 = k^-1 (z1 + r·d) mod n",bx(NR.s1.s))}
+  ${hexBox("z2","Hash Pesan 2: z2 = SHA-256(m2)",bx(NR.z2))}
+  ${hexBox("r2","r2 = x(k·G) mod n (Pesan 2) — SAMA DENGAN r1!",bx(NR.s2.r),"prv")}
+  ${hexBox("s2","s2 = k^-1 (z2 + r·d) mod n",bx(NR.s2.s))}
+</div>
+<div class="card">${cc()}
+  <span class="bdg lv">LANGKAH 3 &amp; 4</span>
+  <h2>${pxI.num2} Pemulihan Nonce k dan Private Key d</h2>
+  <div class="param-box">
+    <div class="param-header"><div class="param-title"><span class="klbl pub">RUMUS</span> Hitung Nonce k dari s1 &minus; s2</div><span class="param-sub">eliminasi r&middot;d</span></div>
+    <div class="hex-val">s<sub>1</sub> &minus; s<sub>2</sub> = k<sup>&minus;1</sup>(z<sub>1</sub> &minus; z<sub>2</sub>) mod n &nbsp;&rArr;&nbsp; k = (z<sub>1</sub> &minus; z<sub>2</sub>) &middot; (s<sub>1</sub> &minus; s<sub>2</sub>)<sup>&minus;1</sup> mod n</div>
+  </div>
+  ${hexBox("k_hitung","Nonce k hasil perhitungan penyerang",bx(NR.kRec),kMatch?"pub":"prv",kMatch?"Cocok dengan k asli":"Tidak cocok")}
+  <div class="param-box">
+    <div class="param-header"><div class="param-title"><span class="klbl prv">RUMUS</span> Pulihkan Private Key d</div><span class="param-sub">substitusi k ke persamaan s<sub>1</sub></span></div>
+    <div class="hex-val">s<sub>1</sub> = k<sup>&minus;1</sup>(z<sub>1</sub> + r&middot;d) mod n &nbsp;&rArr;&nbsp; d = (s<sub>1</sub>&middot;k &minus; z<sub>1</sub>) &middot; r<sup>&minus;1</sup> mod n</div>
+  </div>
+  ${hexBox("d_pulih","Private Key hasil pemulihan (d_pulih)",bx(NR.dRec),dMatch?"pub":"prv")}
+  ${hexBox("d_asli","Private Key korban asli (d_asli)",bx(NR.victim.d),"prv")}
+  <div class="msg" style="border-color:${dMatch?"var(--grb)":"var(--rdb)"};background:${dMatch?"var(--gr)":"var(--rd)"}">
+    ${dMatch?pxI.check+" COCOK! d_pulih === d_asli — Private key korban berhasil direbut sepenuhnya!":pxI.cross+" Tidak cocok."}
+  </div>
+</div>`}
 
 /* ===== RENDER ===== */
 const TIPS={
@@ -1028,11 +1235,13 @@ const TIPS={
   papan:"Isi bid tidak bisa diintip. Hanya ciphertext!",
   net:"Nyalakan Mallory, lalu coba kirim bid!",
   buka:"Tutup lelang untuk membuka semua segel.",
-  lab:"Coba RSA sendiri — teks apa saja."
+  lab:"Jelajahi kurva mod 11 & kP double-and-add!",
+  bench:"Bandingkan performa RSA-3072 vs ECC secp256k1!",
+  nonce:"Lihat bagaimana nonce reuse membocorkan private key!"
 };
 function render(){
   $("nav").innerHTML=TABS.map(([k,t],i)=>`<button class="c${i} ${tab===k?"on":""}" onclick="go('${k}')">${t}</button>`).join("");
-  $("app").innerHTML={lelang:vLelang,peserta:vPeserta,net:vNet,papan:vPapan,buka:vBuka,lab:vLab}[tab]();
+  $("app").innerHTML={lelang:vLelang,peserta:vPeserta,net:vNet,papan:vPapan,buka:vBuka,lab:vLab,bench:vBench,nonce:vNonce}[tab]();
 }
 render();
 </script>
