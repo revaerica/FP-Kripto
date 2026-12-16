@@ -95,6 +95,23 @@ const same = (A, B) => ECC.eq(A, B);
   check("r sama di kedua signature (tanda nonce reuse)", s1.r === s2.r);
   check("Private key korban berhasil dipulihkan", dRec === victim.d);
 
+  console.log("\n[9] ECDLP: brute force vs baby-step giant-step");
+  check("TOY11: brute force temukan d=7 dari Q=7G", ECC.bruteForceDL(c11, c11.G, scalarMult(c11, 7n, c11.G), 13n) === 7n);
+  check("TOY11: BSGS temukan d=11 dari Q=11G", ECC.bsgsDL(c11, c11.G, scalarMult(c11, 11n, c11.G), 13n) === 11n);
+  const dSmall = (1n << 13n) | (ECC.randScalar(k1) & ((1n << 13n) - 1n));   // kunci 14-bit
+  const Qsmall = scalarMult(k1, dSmall, k1.G);
+  check("secp256k1 kunci 14-bit: brute force berhasil", ECC.bruteForceDL(k1, k1.G, Qsmall, 1n << 14n) === dSmall);
+  check("secp256k1 kunci 14-bit: BSGS berhasil", ECC.bsgsDL(k1, k1.G, Qsmall, 1n << 14n) === dSmall);
+  check("Kunci 256-bit penuh tidak bisa dicari (batas 2^12 langkah)", ECC.bruteForceDL(k1, k1.G, me.Q, 1n << 12n) === null);
+
+  console.log("\n[10] Double-and-add: hasil sama dengan penjumlahan berulang");
+  let acc = null;
+  for (let i = 1n; i <= 13n; i++) {
+    acc = pointAdd(c11, acc, c11.G);
+    if (!same(scalarMult(c11, i, c11.G), acc)) { check(`kG = G+...+G untuk k=${i}`, false); break; }
+    if (i === 13n) check("kG = G+G+...+G untuk k = 1..13 (TOY11)", true);
+  }
+
   console.log(`\nHasil: ${pass} lulus, ${fail} gagal\n`);
   process.exit(fail ? 1 : 0);
 })();

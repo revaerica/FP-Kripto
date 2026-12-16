@@ -179,6 +179,7 @@ nav button:hover:not(.on) {filter:brightness(1.1)}
 .c5 {background:var(--or);border-color:var(--orb);color:var(--ink)}
 .c6 {background:var(--cy);border-color:var(--cyb);color:var(--ink)}
 .c7 {background:var(--rd);border-color:var(--rdb);color:var(--ink)}
+.c8 {background:var(--pk);border-color:var(--pkb);color:var(--ink)}
 
 /* ====================== RAINBOW STRIP ====================== */
 .rainbow {height:6px;display:flex;margin-bottom:20px;position:relative;z-index:5}
@@ -627,7 +628,9 @@ const dOf=k=>BigInt("0x"+k.d), QOf=h=>ECC.hexToPoint(C,h);
 const sigHex=s=>ECC.sigToHex(C,s), sigOf=h=>ECC.hexToSig(C,h);
 const xyOf=h=>{const P=QOf(h);return{x:bx(P.x),y:bx(P.y)}};
 const hexOf=u8=>Array.from(u8,b=>b.toString(16).padStart(2,"0")).join("");
-const bidMsg=(a,who,amt,note)=>[a.id,who,amt,note].join("|");      // pesan yang ditandatangani peserta
+const bidMsg=(a,who,amt,note,nonce,ts)=>[a.id,who,amt,note,...(nonce?[nonce,ts]:[])].join("|");  // pesan yang ditandatangani peserta
+const pidOf=p=>ECC.sha256Hex(p.Qe+"|"+p.iv+"|"+p.ct);              // sidik jari paket (deteksi paket identik)
+const t0Of=a=>parseInt(a.id.slice(1));                              // waktu lelang dibuat (dari id "L"+Date.now())
 const certMsg=(a,Qhex)=>"MeowBid-AuctionKey|"+a.id+"|"+Qhex;       // pesan sertifikat kunci lelang
 const now=()=>new Date().toLocaleString("id-ID");
 
@@ -636,6 +639,8 @@ const now=()=>new Date().toLocaleString("id-ID");
 if(!S.root)S.root=kpHex(ECC.genKey(C));
 if(!S.net)S.net={mallory:false,verify:true,tamper:false,loot:[],mk:null};
 save();
+if(!S.net.cap)S.net.cap=[];                                          // paket yang direkam Mallory (bahan replay)
+if(S.net.antiReplay===undefined)S.net.antiReplay=true;               // pertahanan replay: nonce + timestamp
 
 function pointBox(tag,title,h,cls="pub"){const p=xyOf(h);return `
   <div class="param-box">
@@ -664,7 +669,8 @@ const TABS=[
   ["buka","Buka Segel"],
   ["lab","Lab ECC"],
   ["bench","Benchmark"],
-  ["nonce","Nonce Reuse"]
+  ["nonce","Nonce Reuse"],
+  ["dlp","Brute Force"]
 ];
 
 function pickAuction(){
@@ -693,6 +699,7 @@ ${notice()}
   <h2>${pxI.list} Semua Lelang</h2>
   ${S.a.length?`<table><tr><th>Barang</th><th>Harga awal</th><th>Bid</th><th>Status</th></tr>
   ${S.a.map(x=>`<tr><td><a href="#" onclick="S.sel='${x.id}';save();go('papan');return false">${esc(x.item)}</a></td><td>${rp(x.min)}</td><td>${x.bids.length}</td><td><span class="tag ${x.status}">${x.status==="open"?"terbuka":"selesai"}</span></td></tr>`).join("")}</table>`:"<p class='mut'>Belum ada lelang.</p>"}
+    <button class="b or" onclick="resetAll()">${pxI.cross} Reset semua data demo</button>
 </div>
 <div class="card">${cc()}
   <span class="bdg ye">KURVA</span>
@@ -720,6 +727,12 @@ ${a?`<div class="card">${cc()}
     ${hexBox("d","Kunci privat lelang d_lelang",a.k.d,"prv","256 bit")}
   </details>
 </div>`:""}`}
+
+function resetAll(){
+  if(!confirm("Hapus semua lelang, peserta, log Mallory, dan kunci Otoritas?"))return;
+  try{localStorage.removeItem("meowbid-ecc")}catch(e){}
+  location.reload()}
+
 function mkAuction(btn){btn.textContent="Memproses...";setTimeout(()=>{
   const min=parseInt(v("n2"));
   if(!v("n1").trim()||!(min>0)){flash="Isi nama barang dan harga awal.";return render()}
@@ -798,6 +811,24 @@ function addB(){const n=v("p1").trim(),s=parseInt(v("p2"));
 
 function malloryKey(){if(!S.net.mk)S.net.mk=kpHex(ECC.genKey(C));return S.net.mk}
 
+/* Replay attack: Mallory mengirim ulang paket bid lama yang ia rekam.
+   Jika isi paket ia ketahui (hasil MITM), paket dienkripsi ulang supaya sidik jarinya beda. */
+async function replay(i){
+  const c=S.net.cap[i],a=c&&S.a.find(x=>x.id===c.aid);
+  if(!a||a.status!=="open"){flash="Lelang untuk paket ini sudah ditutup atau dihapus.";return render()}
+  let pkt=c.pkt,how="salinan persis ciphertext";
+  if(c.o){
+    const e2=ECC.genKey(C),k2=ECC.deriveKey(C,ECC.ecdh(C,e2.d,QOf(a.k.Q)));
+    const b2=await ECC.aesEncrypt(k2,JSON.stringify(c.o));
+    pkt={who:c.who,Qe:ECC.pointToHex(C,e2.Q),iv:b2.iv,ct:b2.ct};how="isi lama dienkripsi ulang";
+  }
+  const pid=pidOf(pkt);
+  if(S.net.antiReplay&&a.bids.some(b=>b.pid===pid)){
+    flash=pxI.cross+" Server menolak: paket identik sudah pernah diterima (replay terdeteksi).";return render()}
+  a.bids.push({...pkt,pid,time:now()});save();
+  flash=pxI.mask+" Mallory mengirim ulang bid "+esc(c.who)+" ("+how+"). Server menerimanya; lihat hasilnya saat segel dibuka.";
+  render()}
+
 async function bid(forge){
   const a=cur(),who=v("q1"),amt=parseInt(v("q2")),note=v("q3");
   if(!who||!(amt>0)){flash="Pilih peserta dan isi nominal.";return render()}
@@ -828,19 +859,20 @@ async function bid(forge){
   }else L_("b","Verifikasi sertifikat DILEWATI (mode rentan)","bad");
 
   // 3) Tanda tangan bid (ECDSA) + enkripsi (ECDH -> SHA-256 -> AES-GCM)
-  const m=bidMsg(a,who,amt,note),sig=sigHex(ECC.sign(C,dOf(sg.k),m));
-  L_("b","Tanda tangani bid: ECDSA(d_"+esc(who)+", SHA-256(bid))");
+  const nonce=hexOf(crypto.getRandomValues(new Uint8Array(16))),ts=Date.now();   // anti-replay
+  const m=bidMsg(a,who,amt,note,nonce,ts),sig=sigHex(ECC.sign(C,dOf(sg.k),m));
+  L_("b","Tanda tangani bid: ECDSA(d_"+esc(who)+", SHA-256(lelang|nama|nominal|catatan|nonce|waktu))");
   const e=ECC.genKey(C),K=ECC.ecdh(C,e.d,QOf(Qrecv)),key=ECC.deriveKey(C,K);
   L_("b","ECDH: K = e&middot;Q_diterima -&gt; kunci AES = SHA-256(K.x)");
-  const pt=JSON.stringify({amount:amt,note,sig});
+  const pt=JSON.stringify({amount:amt,note,nonce,ts,sig});
   const box=await ECC.aesEncrypt(key,pt);
-  let pkt={who,Qe:ECC.pointToHex(C,e.Q),iv:box.iv,ct:box.ct};
+  let pkt={who,Qe:ECC.pointToHex(C,e.Q),iv:box.iv,ct:box.ct},known=null;
   L_("b","-&gt; Kirim paket {Q_e, iv, ciphertext}");
 
   // 4) Mallory di jaringan
   if(M){
     const km=ECC.deriveKey(C,ECC.ecdh(C,dOf(M),QOf(pkt.Qe)));      // K = d_M·Q_e = e·Q_M
-    const o=JSON.parse(await ECC.aesDecrypt(km,pkt));
+    const o=JSON.parse(await ECC.aesDecrypt(km,pkt));known={...o};
     L_("m","Dekripsi pakai K = d_M&middot;Q_e -&gt; BACA: "+esc(who)+" bid "+rp(o.amount),"bad");
     net.loot.push({item:a.item,who,amount:o.amount,note:o.note,time:now()});
     if(net.tamper){
@@ -852,9 +884,15 @@ async function bid(forge){
     pkt={who,Qe:ECC.pointToHex(C,e2.Q),iv:b2.iv,ct:b2.ct};
     L_("m","Enkripsi ulang ke Q_lelang asli lalu teruskan","bad");
   }else L_("m","Hanya melihat ciphertext, diteruskan");
-  L_("s","Paket diterima &amp; disimpan tersegel sampai lelang ditutup");
-
-  a.bids.push({...pkt,time:now()});
+  net.cap.unshift({aid:a.id,item:a.item,who,time:now(),pkt,o:M?known:null});   // Mallory merekam paket untuk replay
+  net.cap=net.cap.slice(0,15);
+  const pid=pidOf(pkt);
+  if(net.antiReplay&&a.bids.some(b=>b.pid===pid)){
+    L_("s","Paket identik sudah pernah diterima -&gt; DITOLAK","bad");
+  }else{
+    L_("s","Paket diterima &amp; disimpan tersegel sampai lelang ditutup");
+    a.bids.push({...pkt,pid,time:now()});
+  }
   BL={log,hash:ECC.sha256Hex(m),sig,pt,Qe:ECC.pointToHex(C,e.Q),Kx:bx(K.x),key:hexOf(key),iv:box.iv,ct:box.ct};
   save();
   flash=forge?"Bid palsu terkirim! Lihat nasibnya saat dibuka.":"Bid "+esc(who)+" tersegel dan masuk papan!";
@@ -871,6 +909,7 @@ function vNet(){const n=S.net;return `
   <label class="chk"><input type="checkbox" ${n.mallory?"checked":""} onchange="S.net.mallory=this.checked;save();render()"> Aktifkan Mallory di jaringan</label>
   <label class="chk"><input type="checkbox" ${n.verify?"checked":""} onchange="S.net.verify=this.checked;save();render()"> Bidder memverifikasi sertifikat kunci lelang (ECDSA Otoritas) &mdash; pertahanan</label>
   <label class="chk"><input type="checkbox" ${n.tamper?"checked":""} onchange="S.net.tamper=this.checked;save();render()"> Mallory juga mengubah nominal bid</label>
+  <label class="chk"><input type="checkbox" ${n.antiReplay?"checked":""} onchange="S.net.antiReplay=this.checked;save();render()"> Server menolak replay (nonce &amp; timestamp di dalam tanda tangan) &mdash; pertahanan</label>
   ${netBanner()}
   ${n.mk?pointBox("Q_M","Kunci publik Mallory (yang disisipkan ke korban)",n.mk.Q,"prv"):""}
 </div>
@@ -880,6 +919,15 @@ function vNet(){const n=S.net;return `
   ${n.loot.length?`<table><tr><th>Waktu</th><th>Barang</th><th>Peserta</th><th>Nominal</th><th>Catatan</th></tr>
   ${n.loot.map(l=>`<tr><td>${esc(l.time)}</td><td>${esc(l.item)}</td><td>${esc(l.who)}</td><td class="bad">${rp(l.amount)}</td><td>${esc(l.note)}</td></tr>`).join("")}</table>
   <button class="b or" onclick="S.net.loot=[];save();render()">${pxI.cross} Hapus log</button>`:"<p class='mut'>Belum ada bid yang bocor.</p>"}
+</div>
+${notice()}
+<div class="card">${cc()}
+  <span class="bdg rd">REPLAY ATTACK</span>
+  <h2>${pxI.envelope} Paket Rekaman Mallory (${n.cap.length})</h2>
+  <p class="mut" style="font-size:9px">Penyadap pasif pun bisa merekam paket bid. Tanpa pertahanan, paket lama yang dikirim ulang dianggap bid terbaru, sehingga bid asli peserta yang lebih baru tertimpa. ${n.antiReplay?"Pertahanan NYALA: paket identik ditolak saat diterima, nonce ganda ditolak saat segel dibuka, urutan bid memakai waktu yang ditandatangani.":"Pertahanan MATI: server memakai urutan kedatangan paket."}</p>
+  ${n.cap.length?`<table><tr><th>Waktu</th><th>Barang</th><th>Peserta</th><th>Isi</th><th></th></tr>
+  ${n.cap.map((c,i)=>`<tr><td>${esc(c.time)}</td><td>${esc(c.item)}</td><td>${esc(c.who)}</td><td class="${c.o?"bad":"mut"}">${c.o?rp(c.o.amount):"ciphertext"}</td><td><button class="b or" style="margin:0" onclick="replay(${i})">Kirim ulang</button></td></tr>`).join("")}</table>
+  <button class="b or" onclick="S.net.cap=[];save();render()">${pxI.cross} Hapus rekaman</button>`:"<p class='mut'>Belum ada paket terekam. Kirim bid dulu di tab Peserta &amp; Bid.</p>"}
 </div>`}
 
 /* ===== PAPAN ===== */
@@ -939,19 +987,26 @@ function vBuka(){const a=cur();let h=`
     </div>
     </div>`}
   return h}
-async function closeA(){const a=cur(),dA=dOf(a.k),rows=[];
-  for(const [i,b] of a.bids.entries()){let pt="",amount=0,ok=false,sigOk=false,note="";
+
+async function closeA(){const a=cur(),dA=dOf(a.k),rows=[],AR=S.net.antiReplay,seen=new Set(),tEnd=Date.now();
+  for(const [i,b] of a.bids.entries()){let pt="",amount=0,ok=false,sigOk=false,note="",ts=0;
     try{
       const key=ECC.deriveKey(C,ECC.ecdh(C,dA,QOf(b.Qe)));          // K = d_lelang·Q_e
-      pt=await ECC.aesDecrypt(key,b);const o=JSON.parse(pt);amount=parseInt(o.amount);
+      pt=await ECC.aesDecrypt(key,b);const o=JSON.parse(pt);amount=parseInt(o.amount);ts=o.ts||0;
       const w=S.b.find(x=>x.name===b.who);
-      sigOk=!!w&&ECC.verify(C,QOf(w.k.Q),bidMsg(a,b.who,amount,o.note),sigOf(o.sig));
+      sigOk=!!w&&ECC.verify(C,QOf(w.k.Q),bidMsg(a,b.who,amount,o.note,o.nonce,o.ts),sigOf(o.sig));
       if(!sigOk)note="Tanda tangan tidak valid (bid palsu / diubah)";
+      else if(AR&&!o.nonce)note="Tanpa nonce/timestamp (format lama)";
+      else if(AR&&seen.has(o.nonce))note="Replay: nonce sudah dipakai bid sebelumnya";
+      else if(AR&&(ts<t0Of(a)||ts>tEnd))note="Timestamp di luar periode lelang";
       else if(!(amount>=a.min))note="Di bawah harga awal";
       else if(w.saldo<amount)note="Saldo tidak cukup";
-      else{ok=true;note="Valid"}}catch(e){note="Gagal dekripsi / ciphertext rusak"}
-    rows.push({who:b.who,pt,amount,ok,sigOk,note,i})}
-  const last={};rows.forEach(r=>{if(r.ok)last[r.who]=r});
+      else{ok=true;note="Valid"}
+      if(sigOk&&o.nonce)seen.add(o.nonce)}catch(e){note="Gagal dekripsi / ciphertext rusak"}
+    rows.push({who:b.who,pt,amount,ok,sigOk,note,i,ts})}
+  // bid terbaru per peserta: pakai waktu bertanda tangan (aman) atau urutan kedatangan (rentan replay)
+  const last={},newer=(x,y)=>AR?x.ts>y.ts:x.i>y.i;
+  rows.forEach(r=>{if(r.ok&&(!last[r.who]||newer(r,last[r.who])))last[r.who]=r});
   rows.forEach(r=>{if(r.ok&&last[r.who]!==r){r.ok=false;r.note="Digantikan bid lebih baru"}});
   const valid=rows.filter(r=>r.ok).sort((x,y)=>y.amount-x.amount||x.i-y.i);
   valid.forEach((r,i)=>r.rank=i+1);
@@ -1228,6 +1283,89 @@ ${notice()}
   </div>
 </div>`}
 
+/* ===== BRUTE FORCE ECDLP ===== */
+let DL={running:false,maxBits:16,rows:[],tStep:null};
+const fmtMs=ms=>ms<1?(ms*1000).toFixed(0)+" µs":ms<1000?ms.toFixed(1)+" ms":(ms/1000).toFixed(2)+" s";
+function fmtYears(ms){const y=ms/3.15576e10;
+  if(y<1)return fmtMs(ms);
+  const [m,e]=y.toExponential(2).split("e");return `${m.replace(".",",")} &times; 10<sup>${+e}</sup> tahun`}
+function dlStatus(t){const el=$("dl_st");if(el)el.textContent=t}
+async function runDL(){
+  if(DL.running)return;
+  const maxB=parseInt(v("dl_b"))||16;
+  DL={running:true,maxBits:maxB,rows:[],tStep:null};render();await tick();
+  let totT=0,totS=0;
+  for(let b=8;b<=maxB;b+=2){
+    const B=BigInt(b),d=(1n<<(B-1n))|(ECC.randScalar(C)&((1n<<(B-1n))-1n));  // kunci tepat b-bit
+    const Q=ECC.scalarMult(C,d,C.G);
+    // Brute force: G, 2G, 3G, ... sampai sama dengan Q
+    let R=C.G,k=1n,t=0,found=false;
+    while(!found&&k<=(1n<<B)){
+      const t0=performance.now();
+      for(let i=0;i<4000;i++){if(ECC.eq(R,Q)){found=true;break}R=ECC.pointAdd(C,R,C.G);k++}
+      t+=performance.now()-t0;
+      if(!found){dlStatus(`Brute force kunci ${b}-bit: ${k.toLocaleString("id-ID")} titik dicoba...`);await tick()}
+    }
+    dlStatus(`Baby-step giant-step kunci ${b}-bit...`);await tick();
+    const t1=performance.now(),dB=ECC.bsgsDL(C,C.G,Q,1n<<B),tB=performance.now()-t1;
+    totT+=t;totS+=Number(k);
+    DL.rows.push({b,d,steps:k,tBrute:t,tBsgs:tB,ok:found&&k===d&&dB===d,m:Math.ceil(Math.sqrt(2**b))});
+    DL.tStep=totT/totS;render();await tick();
+  }
+  DL.running=false;render()}
+function dlChart(rows){
+  const W=600,Ht=250,L=64,R=16,T=14,Bm=42;
+  const lg=t=>Math.log10(Math.max(t,0.01)),ys=rows.flatMap(r=>[lg(r.tBrute),lg(r.tBsgs)]);
+  let y0=Math.floor(Math.min(...ys)),y1=Math.ceil(Math.max(...ys));if(y1===y0)y1++;
+  const b0=rows[0].b,b1=rows[rows.length-1].b;
+  const X=b=>L+(b1===b0?0.5:(b-b0)/(b1-b0))*(W-L-R),Y=t=>T+(y1-lg(t))/(y1-y0)*(Ht-T-Bm);
+  const lab=e=>e<0?(10**(e+3))+" µs":e<3?(10**e)+" ms":(10**(e-3))+" s";
+  let g="";
+  for(let e=y0;e<=y1;e++)g+=`<line x1="${L}" x2="${W-R}" y1="${Y(10**e)}" y2="${Y(10**e)}" stroke="#E6DBFF" stroke-width="2" stroke-dasharray="4 4"/><text x="${L-8}" y="${Y(10**e)+4}" text-anchor="end" font-size="8" fill="#7A5E88">${lab(e)}</text>`;
+  rows.forEach(r=>g+=`<text x="${X(r.b)}" y="${Ht-Bm+18}" text-anchor="middle" font-size="8" fill="#7A5E88">${r.b}</text>`);
+  g+=`<text x="${(L+W-R)/2}" y="${Ht-6}" text-anchor="middle" font-size="8" fill="#4E3D57">panjang kunci (bit)</text>`;
+  const line=(key,col)=>`<polyline fill="none" stroke="${col}" stroke-width="3" points="${rows.map(r=>X(r.b)+","+Y(r[key])).join(" ")}"/>`+
+    rows.map(r=>`<rect x="${X(r.b)-4}" y="${Y(r[key])-4}" width="8" height="8" fill="${col}"><title>${r.b}-bit: ${fmtMs(r[key])}</title></rect>`).join("");
+  return `<svg viewBox="0 0 ${W} ${Ht}" width="100%" style="font-family:'Press Start 2P',monospace;background:#fff;border:3px solid var(--hex-bd);margin-top:8px" shape-rendering="crispEdges">
+    ${g}${line("tBrute","#A8457A")}${line("tBsgs","#2A72A8")}
+    <rect x="${L+10}" y="${T+4}" width="10" height="10" fill="#A8457A"/><text x="${L+26}" y="${T+13}" font-size="8" fill="#4E3D57">Brute force (2^b)</text>
+    <rect x="${L+10}" y="${T+22}" width="10" height="10" fill="#2A72A8"/><text x="${L+26}" y="${T+31}" font-size="8" fill="#4E3D57">Baby-step giant-step (2^(b/2))</text>
+  </svg>`}
+function vDLP(){const r=DL.rows,ts=DL.tStep;return `
+<div class="card">${cc()}
+  <span class="bdg rd">ANALISIS KEAMANAN ECC</span>
+  <h2>${pxI.mask} Brute Force ECDLP: Menebak Kunci Privat</h2>
+  <p class="mut" style="font-size:9px">Penyerang tahu G dan kunci publik Q = d&middot;G, lalu mencari d. Brute force mencoba G, 2G, 3G, ... sampai sama dengan Q (hingga 2<sup>b</sup> langkah). Baby-step giant-step memotongnya menjadi &plusmn;2&middot;2<sup>b/2</sup> langkah dengan bayaran memori. Di sini kunci sengaja dipendekkan (8&ndash;20 bit) di kurva secp256k1 asli, lalu waktunya diekstrapolasi ke 256 bit.</p>
+  <div class="row"><div>
+    <label for="dl_b">Panjang kunci maksimum</label>
+    <select id="dl_b" ${DL.running?"disabled":""}>${[12,14,16,18,20].map(b=>`<option value="${b}" ${DL.maxBits===b?"selected":""}>${b} bit${b>=18?" (lama)":""}</option>`).join("")}</select>
+  </div></div>
+  <button class="b" onclick="runDL()" ${DL.running?"disabled":""}>${pxI.gear} ${DL.running?"Menebak...":"Mulai Brute Force"}</button>
+  ${DL.running?`<div class="msg" id="dl_st" style="margin-top:12px">Menyiapkan...</div>`:""}
+</div>
+${r.length?`<div class="card">${cc()}
+  <span class="bdg bl">HASIL</span>
+  <h2>${pxI.chart} Waktu Menemukan Kunci Privat</h2>
+  <table>
+    <tr><th>Kunci</th><th>d (rahasia)</th><th>Brute force</th><th>BSGS</th><th>Status</th></tr>
+    ${r.map(x=>`<tr><td><b>${x.b} bit</b></td><td>${x.d.toLocaleString("id-ID")}</td><td>${x.steps.toLocaleString("id-ID")} langkah<br>${fmtMs(x.tBrute)}</td><td>&plusmn;${(2*x.m).toLocaleString("id-ID")} langkah<br>${fmtMs(x.tBsgs)}</td><td class="${x.ok?"ok":"bad"}">${x.ok?"Ketemu":"Gagal"}</td></tr>`).join("")}
+  </table>
+  ${dlChart(r)}
+  <p class="mut" style="font-size:8px;margin-top:6px">Sumbu waktu logaritmik. Setiap +2 bit, brute force &plusmn;4&times; lebih lama, BSGS &plusmn;2&times; lebih lama.</p>
+</div>
+${ts?`<div class="card">${cc()}
+  <span class="bdg ye">EKSTRAPOLASI</span>
+  <h2>${pxI.flask} Bagaimana dengan Kunci 256-bit?</h2>
+  <p class="mut" style="font-size:9px">Satu penjumlahan titik di perangkat ini &plusmn;${(ts*1000).toFixed(1)} µs. Dengan kecepatan yang sama:</p>
+  <table>
+    <tr><th>Serangan</th><th>Langkah (rata-rata)</th><th>Perkiraan waktu</th></tr>
+    <tr><td>Brute force</td><td>2<sup>255</sup></td><td class="ok"><b>${fmtYears(ts*2**255)}</b></td></tr>
+    <tr><td>Baby-step giant-step</td><td>2<sup>129</sup> + memori 2<sup>128</sup> titik</td><td class="ok"><b>${fmtYears(ts*2**129)}</b></td></tr>
+    <tr><td>Umur alam semesta</td><td>-</td><td>1,38 &times; 10<sup>10</sup> tahun</td></tr>
+  </table>
+  <p class="mut" style="font-size:9px;margin-top:10px">Algoritma umum terbaik (Pollard rho) juga butuh &plusmn;2<sup>128</sup> langkah, karena itu secp256k1 disebut setara keamanan 128-bit. Bahkan dengan sejuta komputer, waktunya hanya berkurang 10<sup>6</sup> kali.</p>
+</div>`:""}`:""}`}
+
 /* ===== RENDER ===== */
 const TIPS={
   lelang:"Buat lelang & bangkitkan kunci ECC!",
@@ -1237,11 +1375,12 @@ const TIPS={
   buka:"Tutup lelang untuk membuka semua segel.",
   lab:"Jelajahi kurva mod 11 & kP double-and-add!",
   bench:"Bandingkan performa RSA-3072 vs ECC secp256k1!",
-  nonce:"Lihat bagaimana nonce reuse membocorkan private key!"
+  nonce:"Lihat bagaimana nonce reuse membocorkan private key!",
+  dlp:"Coba tebak kunci privat: makin panjang, makin mustahil!"
 };
 function render(){
   $("nav").innerHTML=TABS.map(([k,t],i)=>`<button class="c${i} ${tab===k?"on":""}" onclick="go('${k}')">${t}</button>`).join("");
-  $("app").innerHTML={lelang:vLelang,peserta:vPeserta,net:vNet,papan:vPapan,buka:vBuka,lab:vLab,bench:vBench,nonce:vNonce}[tab]();
+  $("app").innerHTML={lelang:vLelang,peserta:vPeserta,net:vNet,papan:vPapan,buka:vBuka,lab:vLab,bench:vBench,nonce:vNonce,dlp:vDLP}[tab]();
 }
 render();
 </script>

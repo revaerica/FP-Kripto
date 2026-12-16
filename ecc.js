@@ -124,14 +124,55 @@
     if (k === 0n || isInf(P)) return null;
     let R = null;
     for (const bit of k.toString(2)) {
-      R = pointDouble(c, R);
-      if (trace) trace.push({ op: "double", bit, R });
+      if (R !== null) {                 // 2·O = O, jadi double di bit pertama dilewati
+        R = pointDouble(c, R);
+        if (trace) trace.push({ op: "double", bit, R });
+      }
       if (bit === "1") {
         R = pointAdd(c, R, P);
         if (trace) trace.push({ op: "add", bit, R });
       }
     }
     return R;
+  }
+
+  /**
+   * ECDLP brute force: cari d dengan d·P = Q lewat P, 2P, 3P, ... (maks maxSteps).
+   * Butuh hingga 2^b penjumlahan titik untuk kunci b-bit.
+   */
+  function bruteForceDL(c, P, Q, maxSteps) {
+    let R = P;
+    for (let d = 1n; d <= maxSteps; d++) {
+      if (eq(R, Q)) return d;
+      R = pointAdd(c, R, P);
+    }
+    return null;
+  }
+
+  /**
+   * ECDLP Baby-step Giant-step (Shanks): d = i·m + j, m = ceil(sqrt(N)), d < N.
+   * Baby step : simpan j·P untuk j = 0..m-1
+   * Giant step: Q - i·(mP) untuk i = 0..m, cari yang ada di tabel
+   * Butuh ±2·sqrt(N) operasi titik (jauh lebih cepat dari brute force, tapi makan memori).
+   */
+  function bsgsDL(c, P, Q, N) {
+    let m = BigInt(Math.ceil(Math.sqrt(Number(N))));
+    while (m * m < N) m++;
+    const key = (R) => (isInf(R) ? "O" : R.x.toString(16) + "," + R.y.toString(16));
+    const table = new Map();
+    let R = null;
+    for (let j = 0n; j < m; j++) {
+      if (!table.has(key(R))) table.set(key(R), j);
+      R = pointAdd(c, R, P);
+    }
+    const step = negate(c, R);          // R sekarang = m·P, step = -mP
+    let T = Q;
+    for (let i = 0n; i <= m; i++) {
+      const j = table.get(key(T));
+      if (j !== undefined) return i * m + j;
+      T = pointAdd(c, T, step);
+    }
+    return null;
   }
 
   /** Daftar semua titik kurva (hanya untuk kurva kecil — Lab ECC). */
@@ -318,6 +359,7 @@
   const ECC = {
     mod, modInv, CURVES, makeCurve,
     isOnCurve, negate, pointAdd, pointDouble, scalarMult, listPoints, eq,
+    bruteForceDL, bsgsDL,
     pointToHex, hexToPoint, bigToBytes, bytesToBig,
     sha256, sha256Hex,
     randScalar, genKey, ecdh, deriveKey, sign, verify, sigToHex, hexToSig, hashToInt,
